@@ -1,0 +1,8 @@
+# The app itself is the single index.html at the root. Functions in netlify/functions
+# power the Claude app connector (data sync + MCP server).
+[build]
+  publish = "."
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"

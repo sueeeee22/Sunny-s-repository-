@@ -1,0 +1,8 @@
+{
+  "name": "big-sunny-powerlifting",
+  "private": true,
+  "description": "Big Sunny's Powerlifting App. The app is index.html; netlify/ holds the Claude app connector.",
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12"
+  }
+}

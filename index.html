@@ -1103,6 +1103,25 @@ body.kb-open .dock{transform:translate(-50%,170%)}
   </div>
 
   <div class="group">
+    <div class="group-head"><span class="gi"><svg class="ico"><use href="#i-chat"/></svg></span><div><p class="h3">Claude app</p><p class="tiny">Use your training data in a chat in the Claude app</p></div></div>
+    <div class="card pad" id="link-off">
+      <p class="small muted mb-12">Connect once and any Claude chat you allow can look up your sessions, lifts, PRs and Coach Notes, always up to date. Your data syncs to your private link whenever it changes.</p>
+      <button class="btn btn-heat btn-block" data-act="linkConnect"><svg class="ico ico-sm"><use href="#i-plus"/></svg>Connect</button>
+    </div>
+    <div class="card pad hidden" id="link-on">
+      <p class="lr-t" style="font-weight:700">Your connector link</p>
+      <p class="small muted mt-4 mb-12">Private. Anyone with this link can read your training data.</p>
+      <input id="link-url" class="input mono" style="font-size:.78rem" readonly>
+      <button class="btn btn-heat btn-block mt-12" data-act="linkCopy"><svg class="ico ico-sm"><use href="#i-check"/></svg><span id="link-copy-label">Copy link</span></button>
+      <p class="small mt-16" id="link-status"></p>
+      <div class="between mt-12">
+        <button class="btn btn-line btn-sm" data-act="linkSyncNow"><svg class="ico ico-sm"><use href="#i-refresh"/></svg>Sync now</button>
+        <button class="btn btn-ghost btn-sm red" data-act="linkDisconnect">Disconnect</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="group">
     <div class="group-head"><span class="gi"><svg class="ico"><use href="#i-key"/></svg></span><div><p class="h3">Coach</p><p class="tiny">API key, model, and notes</p></div></div>
     <div class="card pad">
       <p class="small muted mb-12">Your key is stored only on this device and sent only to Anthropic.</p>
@@ -3602,6 +3621,7 @@ function removePreloaded() {
     });
 }
 function populateSettings() {
+    renderLinkStatus();
     var pre = preloadedCount();
     byId('remove-preloaded-row').classList.toggle('hidden', !pre || isBigSunny());
     byId('remove-preloaded-sub').textContent = pre + " pre-loaded workouts. Anything you logged stays.";
@@ -3689,6 +3709,7 @@ function saveCoachNotes() {
     aiSystemContext = '';
     Sound.play('success');
     flashSaved('coach-notes-saved-msg', 'Notes saved');
+    scheduleLinkSync(500);
 }
 function saveClaudeKey() {
     var key = byId('claude-key-field').value.trim();
@@ -4175,7 +4196,7 @@ var SUGGESTIONS = [
 //     from Settings > Coach > Chat storage and backups.
 //  4. The main copy is in the browser database (IndexedDB, room for years). A second
 //     copy stays in the small storage while chats are under 1.5 MB.
-var APP_BUILD = '2026-11-13.3';
+var APP_BUILD = '2026-12-01.1';
 var _chatsJSON = '[]', _chatsReady = false, _chatDB = null, _chatLoad = 'loading', _tomb = {};
 var LS_CHAT_COPY_MAX = 1500000, SNAP_KEEP = 14, CHAT_TOMB_KEY = 'bigsunny_coach_deleted';
 function parseChatList(json) { try { var c = JSON.parse(json || '[]'); return Array.isArray(c) ? c : []; } catch (e) { return []; } }
@@ -4982,6 +5003,7 @@ var ACTIONS = {
     resetOnboarding: resetOnboarding,
     removePreloaded: removePreloaded,
     openChatStorage: openChatStorage,
+    linkConnect: linkConnect, linkCopy: linkCopy, linkSyncNow: function () { linkSync(function (ok) { toast(ok ? 'Synced.' : 'Could not sync. Check your connection.', ok ? 'good' : 'bad'); }); }, linkDisconnect: linkDisconnect,
     restoreSnap: function (el) { restoreSnap(el.getAttribute('data-key')); },
     closeSheet: function () { Sheet.closeTop(); },
     setTrainingMode: function (el) { setTrainingMode(el.getAttribute('data-mode')); },
@@ -5108,13 +5130,115 @@ function initHistory() {
         }
     });
 }
+
+// =====================================================================
+// CLAUDE APP CONNECTOR: keep a synced copy of this phone's training data
+// that a Claude chat can read through the MCP server in netlify/functions.
+// =====================================================================
+var LINK_KEY = 'bigsunny_claude_link';
+var _linkTimer = null, _linkBusy = false, _linkAgain = false;
+function getLink() { try { var l = JSON.parse(localStorage.getItem(LINK_KEY) || 'null'); return l && l.token ? l : null; } catch (e) { return null; } }
+function setLink(l) { try { if (l) localStorage.setItem(LINK_KEY, JSON.stringify(l)); else localStorage.removeItem(LINK_KEY); } catch (e) {} }
+function newLinkToken() {
+    var b = new Uint8Array(24); crypto.getRandomValues(b);
+    return 'bs_' + btoa(String.fromCharCode.apply(null, b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function linkUrl(l) { return location.origin + '/mcp/' + l.token; }
+function syncPayload() {
+    var s = S(), act = getActiveSession();
+    return {
+        appBuild: typeof APP_BUILD !== 'undefined' ? APP_BUILD : '',
+        profile: { name: s.name || '', unit: s.unit || 'lbs', bw: s.bw || '', e1rmFormula: s.e1rmFormula || 'epley' },
+        program: getProgram(),
+        coachNotes: localStorage.getItem(AI_NOTES_STORE) || '',
+        activeSession: act && act.name ? { name: act.name, startedAt: act.startedAt || null, sets: sessionSetCount(act) } : null,
+        workouts: getAllWorkouts()
+    };
+}
+function linkSync(cb) {
+    var l = getLink(); if (!l) { cb && cb(false); return; }
+    if (_linkBusy) { _linkAgain = true; cb && cb(false); return; }
+    _linkBusy = true;
+    fetch('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + l.token }, body: JSON.stringify(syncPayload()) })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; }); })
+        .then(function (j) { var cur = getLink(); if (cur && cur.token === l.token) { cur.lastSync = j.syncedAt; cur.lastError = ''; setLink(cur); } done(true); })
+        .catch(function (e) { var cur = getLink(); if (cur && cur.token === l.token) { cur.lastError = (e && e.message) || 'offline'; setLink(cur); } done(false); });
+    function done(ok) {
+        _linkBusy = false;
+        renderLinkStatus();
+        if (_linkAgain) { _linkAgain = false; scheduleLinkSync(500); }
+        cb && cb(ok);
+    }
+}
+var _linkDue = 0;
+function scheduleLinkSync(ms) {
+    if (!getLink()) return;
+    var due = Date.now() + (ms == null ? 2000 : ms);
+    if (_linkTimer && _linkDue <= due) return;   // a sooner sync is already queued
+    clearTimeout(_linkTimer);
+    _linkDue = due;
+    _linkTimer = setTimeout(function () { _linkTimer = null; linkSync(); }, due - Date.now());
+}
+function ago(iso) {
+    if (!iso) return 'never';
+    var m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+    if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';
+    var h = Math.round(m / 60); if (h < 24) return h + ' h ago';
+    return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+function renderLinkStatus() {
+    var off = byId('link-off'), on = byId('link-on'); if (!off) return;
+    var l = getLink();
+    off.classList.toggle('hidden', !!l); on.classList.toggle('hidden', !l);
+    if (!l) return;
+    byId('link-url').value = linkUrl(l);
+    var st = byId('link-status');
+    if (l.lastError && !l.lastSync) { st.className = 'small mt-16 red'; st.textContent = 'Not synced yet: ' + l.lastError + '. It will retry automatically.'; }
+    else if (l.lastError) { st.className = 'small mt-16 muted'; st.textContent = 'Last synced ' + ago(l.lastSync) + '. Will retry when you\'re online.'; }
+    else { st.className = 'small mt-16 green'; st.textContent = 'Synced ' + ago(l.lastSync) + '. Updates automatically.'; }
+}
+function linkConnect() {
+    if (!getLink()) setLink({ token: newLinkToken(), created: Date.now() });
+    renderLinkStatus();
+    Sound.play('success');
+    linkSync(function (ok) { toast(ok ? 'Connected. Now copy the link into the Claude app.' : 'Saved. It will sync as soon as you\'re online.', ok ? 'good' : 'warm'); });
+}
+function linkCopy() {
+    var l = getLink(); if (!l) return;
+    var url = linkUrl(l), lab = byId('link-copy-label');
+    function copied() { lab.textContent = 'Copied'; Sound.play('success'); setTimeout(function () { lab.textContent = 'Copy link'; }, 1800); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(copied, fallback); else fallback();
+    function fallback() { var i = byId('link-url'); i.focus(); i.select(); try { document.execCommand('copy'); copied(); } catch (e) { toast('Press and hold the link to copy it.', 'warm'); } }
+}
+function linkDisconnect() {
+    var l = getLink(); if (!l) return;
+    appConfirm({ title: 'Disconnect the Claude app?', body: 'Your synced copy is deleted and the link stops working. Your data on this phone is not touched. Connecting again gives you a new link.', yes: 'Disconnect', danger: true, icon: 'warn' }, function () {
+        fetch('/api/sync', { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + l.token } }).catch(function () {});
+        setLink(null); renderLinkStatus();
+        toast('Disconnected.', 'warm');
+    });
+}
+function initLinkSync() {
+    // every change to workouts, settings, program, notes or the live session triggers a sync
+    var _sw = saveWorkouts; saveWorkouts = function (w) { _sw(w); scheduleLinkSync(); };
+    var _ss = saveSettings; saveSettings = function (x) { _ss(x); scheduleLinkSync(); };
+    var _sa = saveActiveSession; saveActiveSession = function () { _sa(); scheduleLinkSync(4000); };
+    var _ca = clearActiveSession; clearActiveSession = function () { _ca(); scheduleLinkSync(); };
+    if (getLink()) scheduleLinkSync(1500);
+    document.addEventListener('visibilitychange', function () {
+        var l = getLink();
+        if (!document.hidden && l && (!l.lastSync || l.lastError || Date.now() - Date.parse(l.lastSync) > 10 * 60000)) scheduleLinkSync(500);
+    });
+    window.addEventListener('online', function () { scheduleLinkSync(500); });
+}
+
 function boot() {
     window.onerror = function (msg, src, line) { reportError('L' + line + ': ' + msg); };
     if (window.Chart) {
         Chart.defaults.font.family = 'Barlow, Helvetica Neue, Arial, sans-serif';
         Chart.defaults.color = '#aa9d8e';
     }
-    initDispatcher(); initTouchFX(); initSteppers(); initLongPress(); initInputs(); initScrollShadows();
+    initDispatcher(); initTouchFX(); initSteppers(); initLongPress(); initInputs(); initScrollShadows(); initLinkSync();
     initChatStore(function () { if (!coachChatId) openLastChat(); });
     document.addEventListener('pointerdown', function once() { Sound.unlock(); document.removeEventListener('pointerdown', once); }, { passive: true });
     injectLifters(document);
