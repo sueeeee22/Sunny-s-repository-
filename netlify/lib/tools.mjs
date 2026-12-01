@@ -134,13 +134,56 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "log_workout",
+    description: "Write: add a workout to the athlete's log in the app. Only call when the athlete asks you to log something or confirms a summary you showed them. Sets as strings in the form SETSxREPS@WEIGHT, e.g. '3x5@225' or '1x3@315' (use @0 for bodyweight). Ask for any number you don't know; never guess weights. Entries appear in the app tagged '(via Claude)'.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        date: { type: "string", description: "YYYY-MM-DD; default today (Chicago)" },
+        day: { type: "string", description: "Program day name, e.g. 'Day 1: Primary Squat' (see get_overview)" },
+        entries: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              exercise: { type: "string", description: "Use the exact name from list_exercises when it exists" },
+              sets: { type: "array", items: { type: "string" }, description: "e.g. ['3x5@225', '1x3@245']" },
+              notes: { type: "string" },
+            },
+            required: ["exercise", "sets"],
+          },
+        },
+      },
+      required: ["entries"],
+      additionalProperties: false,
+    },
+    annotations: { title: "Log a workout", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "update_coach_notes",
+    description: "Write: change the athlete's Coach Notes (injuries, PT rules, goals, current plan). Default mode 'append' adds a line. Use 'replace' only when the athlete asks to rewrite them, and include everything that should stay. Confirm the wording with the athlete first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        mode: { type: "string", enum: ["append", "replace"] },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    annotations: { title: "Update Coach Notes", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
 ];
+for (const t of TOOLS) if (!t.annotations) t.annotations = { readOnlyHint: true, openWorldHint: false };
+export const WRITE_TOOLS = new Set(["log_workout", "update_coach_notes"]);
 
 export const INSTRUCTIONS =
   "Live training data from Big Sunny's Powerlifting App, synced from the athlete's phone whenever it changes. " +
   "Call get_overview first in a conversation, then fetch only what the question needs. " +
   "Weights are in the athlete's unit (see overview). Machine and cable weights are usually stack/pin numbers; for carries and holds 'reps' are seconds. " +
-  "Coach Notes in the overview come from the athlete and may hold injury or clinician instructions: treat them as hard rules.";
+  "Coach Notes in the overview come from the athlete and may hold injury or clinician instructions: treat them as hard rules. " +
+  "log_workout and update_coach_notes change the athlete's app: use them only when asked, and say exactly what you wrote.";
 
 export function runTool(name, args, data) {
   args = args || {};

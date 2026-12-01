@@ -1,11 +1,12 @@
 // Remote MCP server (Streamable HTTP, stateless, JSON responses) that lets a Claude
-// chat read this phone's synced training data.
+// chat read this phone's synced training data, log workouts and update Coach Notes.
 //   Connector URL: https://<site>/mcp/<link code>   (or /mcp with an x-api-key header)
 import { loadData, validToken, tokenFrom, json } from "../lib/store.mjs";
-import { TOOLS, INSTRUCTIONS, runTool } from "../lib/tools.mjs";
+import { TOOLS, INSTRUCTIONS, runTool, WRITE_TOOLS } from "../lib/tools.mjs";
+import { performWrite } from "../lib/ops.mjs";
 
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const SERVER = { name: "big-sunny-training", title: "Big Sunny's Training Data", version: "1.0.0" };
+const SERVER = { name: "big-sunny-training", title: "Big Sunny's Training Data", version: "1.1.0" };
 
 async function handle(msg, token) {
   const { id, method, params } = msg || {};
@@ -32,6 +33,14 @@ async function handle(msg, token) {
   if (method === "tools/call") {
     const name = params && params.name;
     if (!TOOLS.some((t) => t.name === name)) return fail(-32602, `Unknown tool: ${name}`);
+    if (WRITE_TOOLS.has(name)) {
+      try {
+        const r = await performWrite(token, name, params.arguments);
+        return reply({ content: [{ type: "text", text: r.text }], isError: !r.ok });
+      } catch (e) {
+        return reply({ content: [{ type: "text", text: "Not saved: " + (e && e.message) }], isError: true });
+      }
+    }
     try {
       const data = await loadData(token);
       return reply({ content: [{ type: "text", text: runTool(name, params.arguments, data) }], isError: false });

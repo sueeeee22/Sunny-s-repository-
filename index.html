@@ -4196,7 +4196,7 @@ var SUGGESTIONS = [
 //     from Settings > Coach > Chat storage and backups.
 //  4. The main copy is in the browser database (IndexedDB, room for years). A second
 //     copy stays in the small storage while chats are under 1.5 MB.
-var APP_BUILD = '2026-12-01.1';
+var APP_BUILD = '2026-12-01.2';
 var _chatsJSON = '[]', _chatsReady = false, _chatDB = null, _chatLoad = 'loading', _tomb = {};
 var LS_CHAT_COPY_MAX = 1500000, SNAP_KEEP = 14, CHAT_TOMB_KEY = 'bigsunny_coach_deleted';
 function parseChatList(json) { try { var c = JSON.parse(json || '[]'); return Array.isArray(c) ? c : []; } catch (e) { return []; } }
@@ -5152,8 +5152,61 @@ function syncPayload() {
         program: getProgram(),
         coachNotes: localStorage.getItem(AI_NOTES_STORE) || '',
         activeSession: act && act.name ? { name: act.name, startedAt: act.startedAt || null, sets: sessionSetCount(act) } : null,
-        workouts: getAllWorkouts()
+        workouts: getAllWorkouts(),
+        applied: getAppliedOps()
     };
+}
+// ---- changes made from a Claude chat (log a workout, update Coach Notes) ----
+var APPLIED_KEY = 'bigsunny_claude_applied';
+var _inboxBusy = false;
+function getAppliedOps() { try { var a = JSON.parse(localStorage.getItem(APPLIED_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+function markApplied(id) { var a = getAppliedOps(); if (a.indexOf(id) === -1) a.push(id); try { localStorage.setItem(APPLIED_KEY, JSON.stringify(a.slice(-300))); } catch (e) {} }
+// Same rules as applyOp() in netlify/lib/ops.mjs.
+function applyClaudeOp(op) {
+    if (op.type === 'log_workout') {
+        var all = loadWorkouts(), have = {}, added = 0;
+        all.forEach(function (w) { if (w._id) have[w._id] = 1; });
+        (op.entries || []).forEach(function (e, i) {
+            var id = 'cl-' + op.id + '-' + i;
+            if (have[id]) return;
+            all.push({ _id: id, date: op.date, program: 'Log: ' + (op.day || 'Logged via Claude'), exercise: e.exercise, sets: e.sets, notes: (e.notes ? e.notes + ' ' : '') + '(via Claude)' });
+            added++;
+        });
+        if (added) saveWorkouts(all);
+        return added ? 'Claude logged ' + added + ' exercise' + (added === 1 ? '' : 's') + ' for ' + formatDate(op.date) + '.' : '';
+    }
+    if (op.type === 'coach_notes') {
+        var cur = localStorage.getItem(AI_NOTES_STORE) || '';
+        var next = op.mode === 'replace' || !cur.trim() ? op.text : cur.replace(/\s+$/, '') + '\n' + op.text;
+        localStorage.setItem(AI_NOTES_STORE, next);
+        var f = byId('coach-notes-field'); if (f && document.activeElement !== f) f.value = next;
+        aiSystemContext = '';
+        return 'Claude updated your Coach Notes.';
+    }
+    return '';
+}
+function pullClaudeChanges(cb) {
+    var l = getLink(); if (!l || _inboxBusy) { cb && cb(false); return; }
+    _inboxBusy = true;
+    fetch('/api/inbox', { headers: { 'Authorization': 'Bearer ' + l.token } })
+        .then(function (r) { return r.ok ? r.json() : { ops: [] }; })
+        .then(function (j) {
+            var done = getAppliedOps(), msgs = [], changed = false;
+            (j.ops || []).forEach(function (op) {
+                if (!op || !op.id || done.indexOf(op.id) !== -1) return;
+                try { var m = applyClaudeOp(op); if (m) msgs.push(m); } catch (e) { return; }
+                markApplied(op.id); changed = true;
+            });
+            _inboxBusy = false;
+            if (changed) {
+                if (msgs.length) { Sound.play('success'); toast(msgs.join(' '), 'good'); }
+                try { refreshCurrentView(); } catch (e) {}
+                if (currentView === 'view-landing') renderLanding();
+                linkSync();          // tell the server these are applied
+            }
+            cb && cb(changed);
+        })
+        .catch(function () { _inboxBusy = false; cb && cb(false); });
 }
 function linkSync(cb) {
     var l = getLink(); if (!l) { cb && cb(false); return; }
@@ -5198,7 +5251,7 @@ function renderLinkStatus() {
     else { st.className = 'small mt-16 green'; st.textContent = 'Synced ' + ago(l.lastSync) + '. Updates automatically.'; }
 }
 function linkConnect() {
-    if (!getLink()) setLink({ token: newLinkToken(), created: Date.now() });
+    if (!getLink()) { setLink({ token: newLinkToken(), created: Date.now() }); try { localStorage.removeItem(APPLIED_KEY); } catch (e) {} }
     renderLinkStatus();
     Sound.play('success');
     linkSync(function (ok) { toast(ok ? 'Connected. Now copy the link into the Claude app.' : 'Saved. It will sync as soon as you\'re online.', ok ? 'good' : 'warm'); });
@@ -5224,11 +5277,15 @@ function initLinkSync() {
     var _ss = saveSettings; saveSettings = function (x) { _ss(x); scheduleLinkSync(); };
     var _sa = saveActiveSession; saveActiveSession = function () { _sa(); scheduleLinkSync(4000); };
     var _ca = clearActiveSession; clearActiveSession = function () { _ca(); scheduleLinkSync(); };
-    if (getLink()) scheduleLinkSync(1500);
+    if (getLink()) { pullClaudeChanges(); scheduleLinkSync(1500); }
     document.addEventListener('visibilitychange', function () {
         var l = getLink();
-        if (!document.hidden && l && (!l.lastSync || l.lastError || Date.now() - Date.parse(l.lastSync) > 10 * 60000)) scheduleLinkSync(500);
+        if (document.hidden || !l) return;
+        pullClaudeChanges();
+        if (!l.lastSync || l.lastError || Date.now() - Date.parse(l.lastSync) > 10 * 60000) scheduleLinkSync(500);
     });
+    // while the app is open, check for changes from Claude every 30 s
+    setInterval(function () { if (!document.hidden && getLink()) pullClaudeChanges(); }, 30000);
     window.addEventListener('online', function () { scheduleLinkSync(500); });
 }
 
